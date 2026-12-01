@@ -20,10 +20,15 @@ public interface IMcpClientService : IAsyncDisposable
     /// <summary>
     /// Executes a tool call and returns the result.
     /// </summary>
-    Task<string> ExecuteToolAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default);
+    Task<ToolExecutionResult> ExecuteToolAsync(string toolName, string argumentsJson, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Gets the names of all connected servers.
     /// </summary>
     IReadOnlyList<string> GetConnectedServerNames();
+
+    /// <summary>
+    /// Problems found while connecting: servers that failed and tool names that collided.
+    /// </summary>
+    IReadOnlyList<string> Warnings { get; }
 }

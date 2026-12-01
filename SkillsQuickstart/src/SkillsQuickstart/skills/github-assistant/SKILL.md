@@ -4,6 +4,14 @@ description: Interacts with GitHub using the EXTERNAL GitHub MCP Server (@modelc
 version: 1.0.0
 author: Skills Team
 category: development
+allowed-tools:
+  - search_repositories
+  - get_file_contents
+  - list_issues
+  - get_issue
+  - search_issues
+  - search_code
+  - list_commits
 tags:
   - github
   - external-mcp
@@ -22,6 +30,8 @@ The external GitHub MCP server requires:
 2. A GitHub Personal Access Token set in the environment
 
 ## Available Tools (FROM EXTERNAL MCP SERVER)
+
+> **This skill is read-only.** Its `allowed-tools` frontmatter only permits the search, get and list tools below. The write tools (create, update, fork, push, comment) are listed for reference but are not offered to you. If the user asks for a write, explain that this skill can't do it.
 
 These tools come from the external `@modelcontextprotocol/server-github` MCP server:
 

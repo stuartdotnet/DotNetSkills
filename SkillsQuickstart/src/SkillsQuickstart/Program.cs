@@ -36,10 +36,12 @@ services.AddSingleton<IConfiguration>(configuration);
 services.Configure<SkillsConfig>(configuration.GetSection(SkillsConfig.SectionName));
 services.Configure<AzureOpenAIConfig>(configuration.GetSection(AzureOpenAIConfig.SectionName));
 services.Configure<McpServersConfig>(configuration.GetSection(McpServersConfig.SectionName));
+services.Configure<ToolApprovalConfig>(configuration.GetSection(ToolApprovalConfig.SectionName));
 
 services.AddSingleton<ISkillLoader, SkillLoaderService>();
 services.AddSingleton<IAzureOpenAIService, AzureOpenAIService>();
 services.AddSingleton<IMcpClientService, McpClientService>();
+services.AddSingleton<IToolApprovalPolicy, ConsoleToolApprovalPolicy>();
 services.AddSingleton<ISkillExecutor, SkillExecutor>();
 
 var serviceProvider = services.BuildServiceProvider();
@@ -50,6 +52,7 @@ var skillExecutor = serviceProvider.GetRequiredService<ISkillExecutor>();
 
 var azureConfig = serviceProvider.GetRequiredService<IOptions<AzureOpenAIConfig>>().Value;
 var mcpConfig = serviceProvider.GetRequiredService<IOptions<McpServersConfig>>().Value;
+var approvalConfig = serviceProvider.GetRequiredService<IOptions<ToolApprovalConfig>>().Value;
 
 // Show configuration
 var configTable = new Table()
@@ -60,6 +63,9 @@ var configTable = new Table()
 configTable.AddRow("Azure OpenAI Endpoint", string.IsNullOrEmpty(azureConfig.Endpoint) ? "[red]Not configured[/]" : $"[green]{azureConfig.Endpoint}[/]");
 configTable.AddRow("Model", azureConfig.DeploymentName);
 configTable.AddRow("MCP Servers", $"{mcpConfig.Servers.Count(s => s.Enabled)} configured");
+configTable.AddRow("Tool Approval", approvalConfig.Enabled
+    ? $"[green]On[/] ({approvalConfig.AutoApprove.Count} auto-approved)"
+    : "[red]Off[/] (every tool call runs)");
 
 AnsiConsole.Write(new Panel(configTable).Header("[bold cyan]Configuration[/]").BorderColor(Color.Grey));
 AnsiConsole.WriteLine();
@@ -76,6 +82,13 @@ await AnsiConsole.Status()
     {
         skills = await skillLoader.DiscoverSkillsAsync();
     });
+
+// Skills that were found but couldn't be parsed. The original loader dropped these silently.
+foreach (var loadError in skillLoader.LoadErrors)
+{
+    AnsiConsole.MarkupLine($"[yellow]Skipped skill:[/] {Markup.Escape(loadError.FilePath)}");
+    AnsiConsole.MarkupLine($"  [dim]{Markup.Escape(loadError.Reason)}[/]");
+}
 
 if (skills.Count == 0)
 {
@@ -135,6 +148,12 @@ try
 
     AnsiConsole.Write(new Panel(toolsTable).Header($"[bold yellow]MCP Tools ({tools.Count})[/]").BorderColor(Color.Yellow));
     AnsiConsole.WriteLine();
+
+    foreach (var warning in mcpClientService.Warnings)
+    {
+        AnsiConsole.MarkupLine($"[yellow]Warning:[/] {Markup.Escape(warning)}");
+    }
+    if (mcpClientService.Warnings.Count > 0) AnsiConsole.WriteLine();
 }
 catch (Exception ex)
 {
@@ -175,7 +194,10 @@ while (running)
 
     AnsiConsole.Write(new Rule($"[bold cyan]{loadedSkill.Name}[/]").LeftJustified());
     AnsiConsole.MarkupLine($"[dim]{loadedSkill.Description}[/]");
-    AnsiConsole.MarkupLine($"Instructions: [green]{loadedSkill.Instructions?.Length ?? 0}[/] characters | Resources: [green]{loadedSkill.TotalResourceCount}[/] files\n");
+    AnsiConsole.MarkupLine($"Instructions: [green]{loadedSkill.Instructions?.Length ?? 0}[/] characters | Resources: [green]{loadedSkill.TotalResourceCount}[/] files");
+    AnsiConsole.MarkupLine(loadedSkill.AllowedTools == null
+        ? "Allowed tools: [yellow]all connected tools[/] (no allowed-tools in frontmatter)\n"
+        : $"Allowed tools: [green]{(loadedSkill.AllowedTools.Count == 0 ? "none" : Markup.Escape(string.Join(", ", loadedSkill.AllowedTools)))}[/]\n");
 
     // Step 4: Execute the Skill
     if (string.IsNullOrEmpty(azureConfig.ApiKey) || string.IsNullOrEmpty(azureConfig.Endpoint))
@@ -213,9 +235,15 @@ while (running)
                 .AddColumn("")
                 .AddColumn("");
 
-            resultPanel.AddRow("[bold]Status[/]", result.Success ? "[green]Success[/]" : "[red]Failed[/]");
+            resultPanel.AddRow("[bold]Status[/]", result.CompletedWithToolErrors
+                ? "[yellow]Success, with tool errors[/]"
+                : result.Success ? "[green]Success[/]" : "[red]Failed[/]");
+            resultPanel.AddRow("[bold]Finish Reason[/]", result.FinishReason ?? "-");
             resultPanel.AddRow("[bold]Turns[/]", result.TurnCount.ToString());
-            resultPanel.AddRow("[bold]Tool Calls[/]", result.ToolCalls.Count.ToString());
+            resultPanel.AddRow("[bold]Tool Calls[/]", result.ToolErrorCount > 0
+                ? $"{result.ToolCalls.Count} [yellow]({result.ToolErrorCount} did not succeed)[/]"
+                : result.ToolCalls.Count.ToString());
+            resultPanel.AddRow("[bold]Tokens[/]", $"{result.InputTokens:N0} in / {result.OutputTokens:N0} out");
 
             if (!string.IsNullOrEmpty(result.Error))
             {
@@ -230,6 +258,7 @@ while (running)
                 var toolCallsTable = new Table()
                     .Border(TableBorder.Rounded)
                     .AddColumn("[bold]Tool[/]")
+                    .AddColumn("[bold]Outcome[/]")
                     .AddColumn("[bold]Result Preview[/]");
 
                 foreach (var toolCall in result.ToolCalls)
@@ -237,9 +266,13 @@ while (running)
                     var resultPreview = toolCall.Result.Length > 80
                         ? toolCall.Result[..80] + "..."
                         : toolCall.Result;
+                    var outcome = toolCall.IsError
+                        ? $"[red]{toolCall.Outcome}[/]"
+                        : $"[green]{toolCall.Outcome}[/]";
                     toolCallsTable.AddRow(
                         $"[yellow]{Markup.Escape(toolCall.ToolName)}[/]",
-                        Markup.Escape(resultPreview)
+                        outcome,
+                        Markup.Escape(resultPreview) + $" [dim]({toolCall.ResultLength:N0} chars sent to model)[/]"
                     );
                 }
 

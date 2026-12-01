@@ -64,6 +64,16 @@ public class SkillDefinition
     /// </summary>
     public List<string> Tags { get; set; } = new();
 
+    /// <summary>
+    /// Tools this skill may use, from the 'allowed-tools' frontmatter field.
+    /// Null means the field was absent and every connected tool is offered.
+    /// An empty list means the skill gets no tools at all.
+    /// </summary>
+    /// <remarks>
+    /// Accepts a YAML list or a space-separated string (the Agent Skills spec form).
+    /// </remarks>
+    public List<string>? AllowedTools { get; set; }
+
     // ═══════════════════════════════════════════════════════════════════
     // File System Location
     // ═══════════════════════════════════════════════════════════════════

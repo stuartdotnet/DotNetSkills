@@ -4,6 +4,10 @@ description: Analyzes codebases using custom MCP tools. Provides directory struc
 version: 1.0.0
 author: Skills Team
 category: development
+allowed-tools:
+  - analyze_directory
+  - count_lines
+  - find_patterns
 tags:
   - analysis
   - metrics

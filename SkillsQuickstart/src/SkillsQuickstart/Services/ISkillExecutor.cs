@@ -31,6 +31,47 @@ public class SkillExecutionResult
     /// Error message if execution failed.
     /// </summary>
     public string? Error { get; init; }
+
+    /// <summary>
+    /// The finish reason of the last model call (Stop, Length, ContentFilter...).
+    /// </summary>
+    public string? FinishReason { get; init; }
+
+    /// <summary>
+    /// Total input tokens across every turn. Each turn resends the full history.
+    /// </summary>
+    public int InputTokens { get; init; }
+
+    /// <summary>
+    /// Total output tokens across every turn.
+    /// </summary>
+    public int OutputTokens { get; init; }
+
+    /// <summary>
+    /// Tool calls that did not succeed (failed, denied, or not permitted).
+    /// </summary>
+    public int ToolErrorCount => ToolCalls.Count(t => t.Outcome != ToolCallOutcome.Succeeded);
+
+    /// <summary>
+    /// True when the model finished normally but at least one tool call didn't succeed.
+    /// The model saw the error and carried on, so the answer may be built on missing data.
+    /// </summary>
+    public bool CompletedWithToolErrors => Success && ToolErrorCount > 0;
+}
+
+/// <summary>
+/// What happened to a requested tool call.
+/// </summary>
+public enum ToolCallOutcome
+{
+    /// <summary>The tool ran and reported success.</summary>
+    Succeeded,
+    /// <summary>The tool ran (or was looked up) and reported an error.</summary>
+    Failed,
+    /// <summary>The approval policy refused the call.</summary>
+    Denied,
+    /// <summary>The tool isn't in the skill's allowed-tools list.</summary>
+    NotPermitted
 }
 
 /// <summary>
@@ -40,7 +81,20 @@ public class ToolCallRecord
 {
     public string ToolName { get; init; } = string.Empty;
     public string Arguments { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Preview of the result (first 200 characters). The model receives the full result.
+    /// </summary>
     public string Result { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Full length of the result in characters, as sent to the model.
+    /// </summary>
+    public int ResultLength { get; init; }
+
+    public ToolCallOutcome Outcome { get; init; } = ToolCallOutcome.Succeeded;
+
+    public bool IsError => Outcome != ToolCallOutcome.Succeeded;
 }
 
 /// <summary>

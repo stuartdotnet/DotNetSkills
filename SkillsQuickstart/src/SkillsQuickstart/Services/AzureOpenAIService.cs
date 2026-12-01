@@ -61,7 +61,9 @@ public class AzureOpenAIService : IAzureOpenAIService
                 ? string.Join("", completion.Content.Select(c => c.Text))
                 : null,
             ToolCalls = completion.ToolCalls,
-            FinishReason = completion.FinishReason
+            FinishReason = completion.FinishReason,
+            InputTokens = completion.Usage?.InputTokenCount ?? 0,
+            OutputTokens = completion.Usage?.OutputTokenCount ?? 0
         };
     }
 }

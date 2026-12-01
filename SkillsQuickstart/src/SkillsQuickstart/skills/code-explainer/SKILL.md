@@ -4,6 +4,7 @@ description: Explains code in plain English. Paste any code snippet and get a cl
 version: 1.0.0
 author: Skills Team
 category: development
+allowed-tools: []
 tags:
   - code
   - explanation

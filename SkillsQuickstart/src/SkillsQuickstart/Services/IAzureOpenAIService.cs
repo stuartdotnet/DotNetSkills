@@ -26,6 +26,17 @@ public class ChatCompletionResult
     /// The finish reason from the API.
     /// </summary>
     public ChatFinishReason? FinishReason { get; init; }
+
+    /// <summary>
+    /// Input (prompt) tokens billed for this call. The whole history is resent every turn,
+    /// so this grows as the conversation does.
+    /// </summary>
+    public int InputTokens { get; init; }
+
+    /// <summary>
+    /// Output (completion) tokens billed for this call.
+    /// </summary>
+    public int OutputTokens { get; init; }
 }
 
 /// <summary>

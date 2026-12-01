@@ -2,6 +2,40 @@
 
 A .NET orchestrator for executing Anthropic-style Skills with Azure OpenAI and MCP (Model Context Protocol) tool support.
 
+> **This is a hardened fork** of [mckruz/dotnetskills](https://github.com/mckruz/dotnetskills), made to accompany the article [How Agent Skill Execution Actually Works](https://learntobuildai.substack.com/p/how-agent-skill-execution-actually). The original is a clear quickstart; this fork fixes the failure modes the article walks through. The changes are on the `hardening` branch, and everything below the next section is the original README.
+
+## What this fork changes
+
+| Problem in the original | What the fork does | Where |
+|---|---|---|
+| A response cut off at `MaxTokens` or blocked by the content filter fell through the loop and came back as **"Maximum turns exceeded"** | Reports the real finish reason (`Length`, `ContentFilter`, ...) in `Error` and `FinishReason` | `SkillExecutor.cs` |
+| Every skill was offered every tool from every MCP server (including GitHub writes like `merge_pull_request`) | Reads `allowed-tools` from SKILL.md frontmatter (YAML list or the spec's space-separated string). Absent = all tools, `[]` = none. Calls to tools outside the list are blocked and the model is told why | `SkillExecutor.SelectTools`, `SkillLoaderService.GetAllowedTools` |
+| Tool failures were returned as text, so `Success = true` could hide a broken tool | Each `ToolCallRecord` has an `Outcome` (`Succeeded`, `Failed`, `Denied`, `NotPermitted`). The result exposes `ToolErrorCount` and `CompletedWithToolErrors`. MCP `IsError` is respected | `ISkillExecutor.cs`, `McpClientService.cs` |
+| The system prompt listed bundled resource paths the model had no way to read | Adds a built-in `read_skill_resource` tool, scoped to the skill's own resource inventory (no path traversal), capped at 32,000 characters | `SkillExecutor.ReadSkillResourceAsync` |
+| Nothing stood between the model and a tool call | `IToolApprovalPolicy` runs before every MCP call. The console policy auto-approves configured tools (exact names or `prefix*`) and asks for the rest. Configure under `ToolApproval` in `appsettings.json` | `ConsoleToolApprovalPolicy.cs` |
+| A SKILL.md with broken YAML disappeared without a trace | `ISkillLoader.LoadErrors` lists skipped files and the reason; the console shows them at startup | `SkillLoaderService.cs`, `Program.cs` |
+| Two MCP servers exposing the same tool name: the second silently replaced the first | First registration wins and a warning is recorded. Failed server connections are also recorded in `IMcpClientService.Warnings` | `McpClientService.cs` |
+| The log showed a 200-character preview while the full result went to the model, and token cost was invisible | Records `ResultLength` (what the model actually received) and totals input/output tokens across turns | `SkillExecutor.cs`, `AzureOpenAIService.cs` |
+| Non-text MCP content (images, embedded resources) became an empty string | Replaced with a short note saying what was omitted | `McpClientService.cs` |
+
+The three sample skills now declare `allowed-tools`. `code-explainer` gets none, `project-analyzer` gets its three analysis tools, and `github-assistant` is read-only.
+
+### Tests
+
+There were none. `tests/SkillsQuickstart.Tests` covers each change above with a scripted fake model and fake MCP client, so it runs without Azure credentials:
+
+```bash
+cd SkillsQuickstart
+dotnet test
+```
+
+### Not changed
+
+- Tool calls still run one at a time. Running them in parallel conflicts with interactive approval prompts.
+- `Temperature` stays at the original 0.7. For skills that should behave the same way twice, set it to 0–0.2 in `appsettings.json`.
+
+---
+
 ## Overview
 
 This project demonstrates how to build an AI agent orchestration system that:

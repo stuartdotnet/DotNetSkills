@@ -18,6 +18,7 @@ public class McpClientService : IMcpClientService
     private readonly IConfiguration _configuration;
     private readonly Dictionary<string, McpClient> _clients = new();
     private readonly Dictionary<string, (string ServerName, McpClientTool Tool)> _toolRegistry = new();
+    private readonly List<string> _warnings = new();
     private bool _initialized;
 
     public McpClientService(IOptions<McpServersConfig> config, IConfiguration configuration)
@@ -94,6 +95,17 @@ public class McpClientService : IMcpClientService
                 var tools = await client.ListToolsAsync();
                 foreach (var tool in tools)
                 {
+                    // First server to register a name keeps it. Overwriting would silently
+                    // send the model's calls to a different server than the one it saw.
+                    if (_toolRegistry.TryGetValue(tool.Name, out var existing))
+                    {
+                        var warning = $"Tool '{tool.Name}' from '{serverConfig.Name}' ignored: " +
+                                      $"name already registered by '{existing.ServerName}'.";
+                        _warnings.Add(warning);
+                        Console.WriteLine($"    {warning}");
+                        continue;
+                    }
+
                     _toolRegistry[tool.Name] = (serverConfig.Name, tool);
                     Console.WriteLine($"    Registered tool: {tool.Name}");
                 }
@@ -102,7 +114,10 @@ public class McpClientService : IMcpClientService
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"  Failed to connect to {serverConfig.Name}: {ex.Message}");
+                var warning = $"MCP server '{serverConfig.Name}' failed to connect: {ex.Message}. " +
+                              "Skills that rely on its tools will run without them.";
+                _warnings.Add(warning);
+                Console.WriteLine($"  {warning}");
             }
         }
 
@@ -138,21 +153,21 @@ public class McpClientService : IMcpClientService
     /// <summary>
     /// Executes a tool call and returns the result.
     /// </summary>
-    public async Task<string> ExecuteToolAsync(
+    public async Task<ToolExecutionResult> ExecuteToolAsync(
         string toolName,
         string argumentsJson,
         CancellationToken cancellationToken = default)
     {
         if (!_toolRegistry.TryGetValue(toolName, out var entry))
         {
-            return $"Error: Tool '{toolName}' not found in any connected MCP server.";
+            return ToolExecutionResult.Error($"Error: Tool '{toolName}' not found in any connected MCP server.");
         }
 
         var (serverName, mcpTool) = entry;
 
         if (!_clients.TryGetValue(serverName, out var client))
         {
-            return $"Error: MCP server '{serverName}' not connected.";
+            return ToolExecutionResult.Error($"Error: MCP server '{serverName}' not connected.");
         }
 
         try
@@ -164,19 +179,33 @@ public class McpClientService : IMcpClientService
                   ?? new Dictionary<string, object?>();
 
             // Execute the tool call using the McpClientTool directly
-            var result = await mcpTool.CallAsync(arguments);
+            var result = await mcpTool.CallAsync(arguments, cancellationToken: cancellationToken);
 
-            // Extract text content from the result
-            var textParts = result.Content
-                .OfType<TextContentBlock>()
-                .Select(c => c.Text)
-                .Where(t => t != null);
+            // Extract text content, and say what was dropped instead of returning nothing
+            var parts = new List<string>();
+            foreach (var block in result.Content)
+            {
+                if (block is TextContentBlock text)
+                {
+                    if (text.Text != null)
+                        parts.Add(text.Text);
+                }
+                else
+                {
+                    parts.Add($"[{block.Type} content returned by the tool was omitted: this client only passes text to the model]");
+                }
+            }
 
-            return string.Join("\n", textParts);
+            var content = string.Join("\n", parts);
+
+            // MCP servers report tool-level failures with IsError rather than throwing
+            return result.IsError == true
+                ? ToolExecutionResult.Error(content)
+                : ToolExecutionResult.Ok(content);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return $"Error executing tool '{toolName}': {ex.Message}";
+            return ToolExecutionResult.Error($"Error executing tool '{toolName}': {ex.Message}");
         }
     }
 
@@ -187,6 +216,9 @@ public class McpClientService : IMcpClientService
     {
         return _clients.Keys.ToList();
     }
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> Warnings => _warnings.ToList();
 
     /// <summary>
     /// Disposes all MCP client connections.

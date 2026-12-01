@@ -75,4 +75,15 @@ public interface ISkillLoader
     /// Invalidate the cache and force rediscovery on next access.
     /// </summary>
     void InvalidateCache();
+
+    /// <summary>
+    /// SKILL.md files that were found but could not be loaded during the last discovery,
+    /// with the reason. Without this, a skill with broken frontmatter just disappears.
+    /// </summary>
+    IReadOnlyList<SkillLoadError> LoadErrors { get; }
 }
+
+/// <summary>
+/// A SKILL.md file that was found but could not be parsed.
+/// </summary>
+public record SkillLoadError(string FilePath, string Reason);

@@ -27,6 +27,7 @@ public partial class SkillLoaderService : ISkillLoader
     private readonly ConcurrentDictionary<string, SkillDefinition> _fullCache = new();
 
     private DateTime _lastDiscovery = DateTime.MinValue;
+    private readonly ConcurrentBag<SkillLoadError> _loadErrors = new();
     private readonly SemaphoreSlim _discoveryLock = new(1, 1);
 
     // Regex pattern to extract YAML frontmatter from markdown
@@ -66,6 +67,7 @@ public partial class SkillLoaderService : ISkillLoader
             // Clear existing caches
             _metadataCache.Clear();
             _fullCache.Clear();
+            _loadErrors.Clear();
 
             var basePath = GetAbsoluteBasePath();
             if (!Directory.Exists(basePath))
@@ -177,6 +179,9 @@ public partial class SkillLoaderService : ISkillLoader
     }
 
     /// <inheritdoc />
+    public IReadOnlyList<SkillLoadError> LoadErrors => _loadErrors.ToList();
+
+    /// <inheritdoc />
     public void InvalidateCache()
     {
         _metadataCache.Clear();
@@ -214,10 +219,11 @@ public partial class SkillLoaderService : ISkillLoader
         try
         {
             var content = await File.ReadAllTextAsync(filePath, ct);
-            var (frontmatter, _) = ParseFrontmatter(content);
+            var (frontmatter, _, parseError) = ParseFrontmatter(content);
 
             if (frontmatter == null)
             {
+                _loadErrors.Add(new SkillLoadError(filePath, parseError ?? "Frontmatter could not be parsed."));
                 return null;
             }
 
@@ -234,6 +240,7 @@ public partial class SkillLoaderService : ISkillLoader
                 Author = GetFrontmatterValue(frontmatter, "author"),
                 Category = GetFrontmatterValue(frontmatter, "category"),
                 Tags = GetFrontmatterList(frontmatter, "tags"),
+                AllowedTools = GetAllowedTools(frontmatter),
                 FilePath = filePath,
                 BaseDirectory = baseDirectory,
                 LoadedAt = DateTime.UtcNow,
@@ -247,9 +254,10 @@ public partial class SkillLoaderService : ISkillLoader
 
             return skill;
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Skip skills that fail to parse
+            // Skip skills that fail to load, but say why
+            _loadErrors.Add(new SkillLoadError(filePath, ex.Message));
             return null;
         }
     }
@@ -262,10 +270,11 @@ public partial class SkillLoaderService : ISkillLoader
         try
         {
             var content = await File.ReadAllTextAsync(filePath, ct);
-            var (frontmatter, body) = ParseFrontmatter(content);
+            var (frontmatter, body, parseError) = ParseFrontmatter(content);
 
             if (frontmatter == null)
             {
+                _loadErrors.Add(new SkillLoadError(filePath, parseError ?? "Frontmatter could not be parsed."));
                 return null;
             }
 
@@ -283,6 +292,7 @@ public partial class SkillLoaderService : ISkillLoader
                 Author = GetFrontmatterValue(frontmatter, "author"),
                 Category = GetFrontmatterValue(frontmatter, "category"),
                 Tags = GetFrontmatterList(frontmatter, "tags"),
+                AllowedTools = GetAllowedTools(frontmatter),
                 FilePath = filePath,
                 BaseDirectory = baseDirectory,
                 LoadedAt = DateTime.UtcNow,
@@ -302,8 +312,9 @@ public partial class SkillLoaderService : ISkillLoader
 
             return skill;
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _loadErrors.Add(new SkillLoadError(filePath, ex.Message));
             return null;
         }
     }
@@ -311,14 +322,14 @@ public partial class SkillLoaderService : ISkillLoader
     /// <summary>
     /// Parse YAML frontmatter from markdown content.
     /// </summary>
-    /// <returns>Tuple of (frontmatter dictionary, markdown body).</returns>
-    private (Dictionary<string, object>? Frontmatter, string? Body) ParseFrontmatter(string content)
+    /// <returns>Tuple of (frontmatter dictionary, markdown body, error if parsing failed).</returns>
+    private (Dictionary<string, object>? Frontmatter, string? Body, string? Error) ParseFrontmatter(string content)
     {
         var match = FrontmatterRegex().Match(content);
 
         if (!match.Success)
         {
-            return (null, null);
+            return (null, null, "No YAML frontmatter found. The file must start with '---', then YAML, then a closing '---'.");
         }
 
         var yamlContent = match.Groups[1].Value;
@@ -327,12 +338,39 @@ public partial class SkillLoaderService : ISkillLoader
         try
         {
             var frontmatter = _yamlDeserializer.Deserialize<Dictionary<string, object>>(yamlContent);
-            return (frontmatter, body);
+            return frontmatter == null
+                ? (null, null, "Frontmatter is empty.")
+                : (frontmatter, body, null);
         }
-        catch
+        catch (Exception ex)
         {
-            return (null, null);
+            return (null, null, $"Invalid YAML in frontmatter: {ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Reads 'allowed-tools' as either a YAML list or a space-separated string.
+    /// Returns null when the field is absent (no restriction).
+    /// </summary>
+    private static List<string>? GetAllowedTools(Dictionary<string, object> frontmatter)
+    {
+        if (!frontmatter.TryGetValue("allowed-tools", out var value))
+        {
+            return null;
+        }
+
+        return value switch
+        {
+            List<object> list => list
+                .Select(item => item?.ToString() ?? string.Empty)
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .ToList(),
+            string text => text
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList(),
+            null => new List<string>(),
+            _ => new List<string>()
+        };
     }
 
     /// <summary>
